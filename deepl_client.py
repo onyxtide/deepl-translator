@@ -1,6 +1,8 @@
+import json
 import os
 import re
 import time
+from urllib.parse import unquote
 
 import httpx
 from dotenv import load_dotenv
@@ -25,7 +27,7 @@ def _headers():
     return {"Authorization": f"DeepL-Auth-Key {API_KEY}"}
 
 
-def _request(method, path, **kwargs):
+def _request(method, path, timeout=30.0, as_text=False, **kwargs):
     if not API_KEY:
         raise DeepLError(
             "DeepL API key is not set. Add it to the .env file as "
@@ -35,7 +37,7 @@ def _request(method, path, **kwargs):
     delay = 0.5
     for attempt in range(MAX_RETRIES + 1):
         try:
-            with httpx.Client(timeout=30.0) as client:
+            with httpx.Client(timeout=timeout) as client:
                 resp = client.request(method, url, headers=_headers(), **kwargs)
         except httpx.HTTPError as exc:
             if attempt < MAX_RETRIES:
@@ -45,8 +47,10 @@ def _request(method, path, **kwargs):
             raise DeepLError(f"Network error while contacting DeepL: {exc}") from exc
 
         trace_id = resp.headers.get("X-Trace-ID", "n/a")
-        if resp.status_code == 200:
-            return resp.json()
+        if resp.status_code in (200, 201):
+            return resp.text if as_text else resp.json()
+        if resp.status_code == 204:
+            return None
 
         if resp.status_code in RETRY_STATUSES and attempt < MAX_RETRIES:
             print(
@@ -59,7 +63,10 @@ def _request(method, path, **kwargs):
             continue
 
         try:
-            message = resp.json().get("message", resp.text)
+            body = resp.json()
+            message = body.get("message", resp.text)
+            if body.get("detail"):
+                message = f"{message} — {body['detail']}"
         except Exception:
             message = resp.text
         raise DeepLError(
@@ -72,7 +79,9 @@ def languages():
     """Language lists with per-language feature flags (v3, BCP 47 codes)."""
     translate = _request("GET", "/v3/languages", params={"resource": "translate_text"})
     write = _request("GET", "/v3/languages", params={"resource": "write"})
-    return translate, write
+    document = _request("GET", "/v3/languages", params={"resource": "translate_document"})
+    glossary = _request("GET", "/v3/languages", params={"resource": "glossary"})
+    return translate, write, document, glossary
 
 
 def usage():
@@ -102,7 +111,10 @@ def _chunk(text, max_chars=MAX_CHUNK_CHARS):
     return chunks
 
 
-def _translate_data(chunk, target_lang, source_lang, formality, model_type, context):
+def _translate_data(
+    chunk, target_lang, source_lang, formality, model_type, context,
+    glossary_id=None, custom_instructions=None,
+):
     data = {
         "text": [chunk],
         "target_lang": target_lang,
@@ -118,6 +130,10 @@ def _translate_data(chunk, target_lang, source_lang, formality, model_type, cont
         data["model_type"] = model_type
     if context:
         data["context"] = context
+    if glossary_id:
+        data["glossary_id"] = glossary_id
+    if custom_instructions:
+        data["custom_instructions"] = custom_instructions
     return data
 
 
@@ -128,6 +144,8 @@ def translate_stream(
     formality="default",
     model_type="quality_optimized",
     context=None,
+    glossary_id=None,
+    custom_instructions=None,
 ):
     """Yield one event per translated chunk, then a final summary event."""
     chunks = _chunk(text)
@@ -137,7 +155,8 @@ def translate_stream(
     model_used = None
     for i, chunk in enumerate(chunks):
         data = _translate_data(
-            chunk, target_lang, source_lang, formality, model_type, context
+            chunk, target_lang, source_lang, formality, model_type, context,
+            glossary_id, custom_instructions,
         )
         resp = _request("POST", "/v2/translate", json=data)
         t = (resp.get("translations") or [{}])[0]
@@ -161,11 +180,14 @@ def translate(
     formality="default",
     model_type="quality_optimized",
     context=None,
+    glossary_id=None,
+    custom_instructions=None,
 ):
     pieces = []
     summary = {}
     for ev in translate_stream(
-        text, target_lang, source_lang, formality, model_type, context
+        text, target_lang, source_lang, formality, model_type, context,
+        glossary_id, custom_instructions,
     ):
         if ev["event"] == "chunk":
             pieces.append(ev["text"])
@@ -220,3 +242,141 @@ def write(text, mode="rephrase", target_lang=None, writing_style=None, tone=None
         else:
             summary = ev
     return "\n".join(pieces), summary
+
+
+# ---------- glossaries (v3) ----------
+
+
+def glossaries_list():
+    return (_request("GET", "/v3/glossaries") or {}).get("glossaries", [])
+
+
+def glossary_create(name, dictionaries):
+    return _request(
+        "POST", "/v3/glossaries", json={"name": name, "dictionaries": dictionaries}
+    )
+
+
+def glossary_entries(glossary_id, source_lang, target_lang):
+    return _request(
+        "GET",
+        f"/v3/glossaries/{glossary_id}/entries",
+        params={"source_lang": source_lang, "target_lang": target_lang},
+    )
+
+
+def glossary_patch(glossary_id, payload):
+    return _request("PATCH", f"/v3/glossaries/{glossary_id}", json=payload)
+
+
+def glossary_replace_dictionary(glossary_id, dictionary):
+    return _request(
+        "PUT", f"/v3/glossaries/{glossary_id}/dictionaries", json=dictionary
+    )
+
+
+def glossary_delete(glossary_id):
+    return _request("DELETE", f"/v3/glossaries/{glossary_id}")
+
+
+# ---------- document translation (v2, async) ----------
+
+# Free-plan upload ceiling; paid plans allow more (DeepL enforces its own limits).
+DOCUMENT_MAX_BYTES = 10 * 1024 * 1024
+
+
+def document_upload(
+    filename,
+    content,
+    target_lang,
+    source_lang=None,
+    formality="default",
+    glossary_id=None,
+    custom_instructions=None,
+):
+    data = {"target_lang": target_lang}
+    if source_lang:
+        data["source_lang"] = source_lang
+    if formality and formality != "default":
+        data["formality"] = formality
+    if glossary_id:
+        data["glossary_id"] = glossary_id
+    if custom_instructions:
+        # The multipart endpoint takes instructions as a JSON array string.
+        data["custom_instructions"] = json.dumps(custom_instructions, ensure_ascii=False)
+    return _request(
+        "POST",
+        "/v2/document",
+        data=data,
+        files={"file": (filename, content)},
+        timeout=120.0,
+    )
+
+
+def document_status(document_id, document_key):
+    return _request(
+        "POST", f"/v2/document/{document_id}", json={"document_key": document_key}
+    )
+
+
+def _filename_from_disposition(value, fallback):
+    if not value:
+        return fallback
+    match = re.search(r"filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)", value)
+    if match:
+        return unquote(match.group(1).strip().strip('"'))
+    match = re.search(r'filename\s*=\s*"?([^";]+)"?', value)
+    if match:
+        return match.group(1).strip()
+    return fallback
+
+
+def document_result(document_id, document_key):
+    """Stream the translated file back. Returns (info, byte iterator).
+
+    The iterator owns the HTTP connection and closes it when exhausted or
+    closed, so it must be fully consumed (e.g. by a StreamingResponse).
+    DeepL deletes the result after a successful download.
+    """
+    if not API_KEY:
+        raise DeepLError("DeepL API key is not set.")
+    url = f"{BASE_URL}/v2/document/{document_id}/result"
+    client = httpx.Client(timeout=httpx.Timeout(60.0, read=600.0))
+    try:
+        request = client.build_request(
+            "POST", url, headers=_headers(), json={"document_key": document_key}
+        )
+        resp = client.send(request, stream=True)
+    except httpx.HTTPError as exc:
+        client.close()
+        raise DeepLError(f"Network error while contacting DeepL: {exc}") from exc
+
+    if resp.status_code != 200:
+        trace_id = resp.headers.get("X-Trace-ID", "n/a")
+        try:
+            body = resp.read().decode("utf-8", "replace")
+            message = json.loads(body).get("message", body)
+        except Exception:
+            message = "download failed"
+        resp.close()
+        client.close()
+        raise DeepLError(
+            f"DeepL error {resp.status_code} (X-Trace-ID={trace_id}): {message}"
+        )
+
+    info = {
+        "content_type": resp.headers.get("content-type", "application/octet-stream"),
+        "filename": _filename_from_disposition(
+            resp.headers.get("content-disposition"), "translated-document"
+        ),
+    }
+
+    def stream():
+        try:
+            for chunk in resp.iter_bytes(64 * 1024):
+                yield chunk
+        finally:
+            resp.close()
+            client.close()
+
+    return info, stream()

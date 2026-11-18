@@ -26,6 +26,7 @@
       <button class="mode active" data-mode="translate" aria-pressed="true">Translate</button>
       <button class="mode" data-mode="improve" aria-pressed="false">Improve</button>
       <button class="mode" data-mode="correct" aria-pressed="false">Correct</button>
+      <button class="mode" data-mode="documents" aria-pressed="false">Documents</button>
       <span class="mode-hint" id="mode-hint">Between languages, with formality and context.</span>
     </nav>
 
@@ -64,6 +65,28 @@
       <input id="context-input" class="context-input" hidden maxlength="5000"
              placeholder="What is this text about? Helps with ambiguous words — not billed. E.g. “A news article about river flooding.”" />
     </div>
+    <div class="options" id="custom-row">
+      <span class="opt-group">
+        <label class="opt-label" for="glossary-select">Glossary</label>
+        <select id="glossary-select" class="slim"></select>
+        <button class="link" id="glossary-manage">Manage</button>
+      </span>
+      <span class="opt-rule"></span>
+      <button class="link" id="instructions-toggle" aria-expanded="false">+ Instructions</button>
+      <span class="opt-hint">Terms and tone, applied to every run.</span>
+    </div>
+    <div class="options instruct-row" id="instruct-row" hidden>
+      <textarea id="instructions-input" rows="2"
+                placeholder="One instruction per line — e.g. “Use formal Sie.” or “This is a legal contract; keep terminology precise.” (max 10 lines, 300 characters each)"></textarea>
+      <div class="preset-controls">
+        <select id="preset-select" class="slim" aria-label="Instruction presets"></select>
+        <button id="preset-save" class="action">Save preset</button>
+        <input id="preset-name" class="preset-name" hidden maxlength="60" placeholder="Preset name" />
+        <button id="preset-confirm" class="action" hidden>Save</button>
+        <button id="preset-delete" class="action" disabled>Delete</button>
+        <span class="instruct-count" id="instruct-count"></span>
+      </div>
+    </div>
     <div class="options write-options" id="write-options" hidden>
       <div class="seg" id="style-seg" role="group" aria-label="Writing style">
         <span class="seg-label">Style</span>
@@ -84,7 +107,7 @@
     </div>
     <p class="option-note" id="correct-note" hidden>Fixes spelling and grammar with minimal changes to your wording.</p>
 
-    <div class="desk">
+    <div class="desk" id="desk">
       <section class="side source" id="source-side" aria-label="Source text">
         <div class="side-head">
           <span class="side-label">Source</span>
@@ -133,6 +156,45 @@
       </section>
     </div>
 
+    <div class="doc-workspace" id="doc-workspace" hidden>
+      <div class="doc-drop" id="doc-drop" tabindex="0" role="button" aria-label="Choose a document to translate">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4M7 7l3-3 3 3M4 13v2a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-2"/></svg>
+        <p class="doc-drop-title">Drop a document here, or click to browse</p>
+        <p class="doc-drop-formats">Word · PDF · PowerPoint · Excel · HTML · Markdown · subtitles · images — max 10 MB, formatting preserved</p>
+        <input type="file" id="doc-file-input" hidden
+               accept=".docx,.pptx,.xlsx,.xlsm,.pdf,.htm,.html,.txt,.xlf,.xliff,.srt,.vtt,.idml,.xml,.json,.yaml,.yml,.properties,.strings,.md,.markdown,.dita,.mif,.zip,.odt,.rtf,.resx,.jpeg,.jpg,.png" />
+      </div>
+      <div class="doc-file" id="doc-file" hidden>
+        <div class="doc-file-head">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 3h7l3 3v11H5zM12 3v3h3"/></svg>
+          <span class="doc-file-name" id="doc-file-name"></span>
+          <span class="doc-file-size" id="doc-file-size"></span>
+          <span class="spacer"></span>
+          <button id="doc-file-remove" class="link">Remove</button>
+        </div>
+        <p class="doc-cost" id="doc-cost"></p>
+      </div>
+      <div class="doc-status" id="doc-status" hidden>
+        <div class="progress-rule"><div id="doc-progress-fill"></div></div>
+        <p class="doc-status-text" id="doc-status-text"></p>
+        <button id="doc-resume" class="link" hidden>Check status again</button>
+      </div>
+      <div class="doc-result" id="doc-result" hidden>
+        <div class="doc-result-head">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10.5 8 14l8-8"/></svg>
+          <span id="doc-result-name"></span>
+          <span class="meta" id="doc-result-meta"></span>
+        </div>
+        <div class="doc-result-actions">
+          <button id="doc-download" class="primary">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v9M7 10l3 3 3-3M4 15v1a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-1"/></svg>
+            <span>Download translated file</span>
+          </button>
+          <span class="doc-once">Download once — DeepL deletes the result afterwards.</span>
+        </div>
+      </div>
+    </div>
+
     <div class="actions">
       <button id="run-btn" class="primary">
         <span class="spinner" id="run-spinner" hidden></span>
@@ -146,8 +208,56 @@
   </main>
 
   <footer>
-    <p>Runs on the DeepL API free plan (1,000,000 characters per month). Your key stays on the server and is only sent to api-free.deepl.com.</p>
+    <p>Runs on the DeepL API free plan (1,000,000-character allowance). Your key stays on the server and is only sent to api-free.deepl.com. Instruction presets are stored in this browser only.</p>
   </footer>
+
+  <div class="panel-overlay" id="glossary-overlay" hidden></div>
+  <aside class="panel" id="glossary-panel" hidden aria-label="Glossary manager">
+    <div class="panel-head">
+      <h2>Glossaries</h2>
+      <span class="spacer"></span>
+      <button id="glossary-close" class="icon-btn" aria-label="Close glossary manager">
+        <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5 5 15"/></svg>
+      </button>
+    </div>
+    <div class="panel-body">
+      <div id="glossary-list-view">
+        <p class="panel-note">Exact translations for terms you choose — brand names, product names, jargon. Pick a glossary in the rail to apply it. Up to 1,000 glossaries per account.</p>
+        <div id="glossary-list"></div>
+        <button id="glossary-new" class="action">+ New glossary</button>
+      </div>
+      <div id="glossary-editor" hidden>
+        <label class="panel-field">Name
+          <input id="glossary-name" maxlength="200" placeholder="e.g. Product terms" />
+        </label>
+        <div class="pair-row">
+          <label class="panel-field">From
+            <select id="glossary-source"></select>
+          </label>
+          <label class="panel-field">To
+            <select id="glossary-target"></select>
+          </label>
+        </div>
+        <label class="panel-field" id="glossary-dict-field" hidden>Dictionary
+          <select id="glossary-dict-select"></select>
+        </label>
+        <div class="entries-head">
+          <span>Entries</span>
+          <span class="spacer"></span>
+          <button id="entries-bulk-toggle" class="link">Bulk edit</button>
+        </div>
+        <div id="entries-rows"></div>
+        <textarea id="entries-bulk" rows="6" hidden
+                  placeholder="One entry per line: source phrase, then TAB (or comma), then target phrase."></textarea>
+        <button id="entry-add" class="link">+ Add entry</button>
+        <p class="panel-error" id="glossary-editor-error" hidden></p>
+        <div class="panel-actions">
+          <button id="glossary-save" class="primary">Save glossary</button>
+          <button id="glossary-cancel" class="link">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </aside>
 
   <div id="login-overlay" class="login-overlay" hidden>
     <form class="login-card" id="login-form">
