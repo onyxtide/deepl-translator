@@ -3,89 +3,162 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DeepL Article Translator</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230ea5e9'/%3E%3Ctext x='8' y='12' font-size='11' font-family='sans-serif' text-anchor='middle' fill='%23062033'%3ET%3C/text%3E%3C/svg%3E" />
+  <title>DeepL Translator</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23101418'/%3E%3Cpath d='M3 6h7M8 3.5 10.5 6 8 8.5M13 10H6M8 7.5 5.5 10 8 12.5' stroke='%23e2a33c' stroke-width='1.4' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="stylesheet" href="/static/style.css" />
 </head>
 <body>
-  <header>
-    <h1>DeepL Article Translator</h1>
-    <div class="usage-panel" id="usage-panel" hidden>
-      <div class="usage-labels">
-        <span id="usage-label">Usage</span>
-        <span id="usage-remaining"></span>
-      </div>
-      <div class="usage-bar"><div id="usage-fill"></div></div>
+  <header class="top">
+    <div class="brand">
+      <svg class="brand-mark" viewBox="0 0 20 20" aria-hidden="true">
+        <path d="M3 7h10M10 4l3 3-3 3M17 13H7M10 10l-3 3 3 3" />
+      </svg>
+      <span>DeepL Translator</span>
+    </div>
+    <div class="quota" id="quota" hidden>
+      <span class="quota-num" id="quota-label"></span>
+      <div class="quota-bar"><div id="quota-fill"></div></div>
     </div>
   </header>
 
   <main>
-    <div class="toolbar">
-      <label class="lang-select">
-        <span>From</span>
-        <select id="source-lang"></select>
-      </label>
-      <button id="swap-btn" class="swap-btn" title="Swap source and target languages">&#8646;</button>
-      <label class="lang-select">
-        <span>To</span>
-        <select id="target-lang"></select>
-      </label>
-      <button id="translate-btn">Translate</button>
-      <button id="clear-btn" class="secondary">Clear</button>
+    <nav class="modes" aria-label="Mode">
+      <button class="mode active" data-mode="translate" aria-pressed="true">Translate</button>
+      <button class="mode" data-mode="improve" aria-pressed="false">Improve</button>
+      <button class="mode" data-mode="correct" aria-pressed="false">Correct</button>
+      <span class="mode-hint" id="mode-hint">Between languages, with formality and context.</span>
+    </nav>
+
+    <div class="rail">
+      <div class="lang-pair" id="lang-pair">
+        <label class="lang">From
+          <select id="source-lang"></select>
+        </label>
+        <button id="swap-btn" class="icon-btn" title="Swap languages (Alt+S)" aria-label="Swap languages">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7h12M13 4l3 3-3 3M16 13H4M7 10l-3 3 3 3"/></svg>
+        </button>
+        <label class="lang">To
+          <select id="target-lang"></select>
+        </label>
+      </div>
+      <div class="lang-single" id="lang-single" hidden>
+        <label class="lang">Language
+          <select id="write-lang"></select>
+        </label>
+      </div>
+      <div class="rail-options">
+        <div class="seg" id="formality-seg" role="group" aria-label="Formality" hidden>
+          <button data-formality="default" class="active">Default</button>
+          <button data-formality="more">Formal</button>
+          <button data-formality="less">Informal</button>
+        </div>
+        <div class="seg" id="quality-seg" role="group" aria-label="Translation model">
+          <button data-model="quality_optimized" class="active" title="Next-generation model, highest quality">Quality</button>
+          <button data-model="latency_optimized" title="Classic model, fastest response">Fast</button>
+        </div>
+      </div>
     </div>
 
-    <div id="status" class="status" hidden></div>
+    <div class="options" id="translate-options">
+      <button class="link" id="context-toggle" aria-expanded="false">+ Add context</button>
+      <input id="context-input" class="context-input" hidden maxlength="5000"
+             placeholder="What is this text about? Helps with ambiguous words — not billed. E.g. “A news article about river flooding.”" />
+    </div>
+    <div class="options write-options" id="write-options" hidden>
+      <div class="seg" id="style-seg" role="group" aria-label="Writing style">
+        <span class="seg-label">Style</span>
+        <button data-style="default" class="active">Default</button>
+        <button data-style="simple">Simple</button>
+        <button data-style="business">Business</button>
+        <button data-style="academic">Academic</button>
+        <button data-style="casual">Casual</button>
+      </div>
+      <div class="seg" id="tone-seg" role="group" aria-label="Tone">
+        <span class="seg-label">Tone</span>
+        <button data-tone="default" class="active">Default</button>
+        <button data-tone="enthusiastic">Enthusiastic</button>
+        <button data-tone="friendly">Friendly</button>
+        <button data-tone="confident">Confident</button>
+        <button data-tone="diplomatic">Diplomatic</button>
+      </div>
+    </div>
+    <p class="option-note" id="correct-note" hidden>Fixes spelling and grammar with minimal changes to your wording.</p>
 
-    <div class="panes">
-      <section class="pane">
-        <h2>Source</h2>
-        <div class="tabs">
-          <button class="tab active" data-tab="paste">Paste text</button>
-          <button class="tab" data-tab="file">File</button>
-        </div>
-
-        <div id="tab-paste" class="tab-panel">
-          <textarea id="input-text" placeholder="Paste or type the article text here..."></textarea>
-        </div>
-
-        <div id="tab-file" class="tab-panel" hidden>
-          <label class="dropzone" id="dropzone">
-            <input type="file" id="file-input" accept=".txt,.md,.docx,.pdf" hidden />
-            <strong>Drop a file here or click to browse</strong>
-            <span>.txt .md .docx .pdf &mdash; max 10 MB</span>
-          </label>
-          <div id="file-info" class="file-info" hidden></div>
-        </div>
-
-        <div class="pane-footer">
-          <span id="char-count">0 characters</span>
-        </div>
-      </section>
-
-      <section class="pane">
-        <h2>Translation</h2>
-        <textarea id="output-text" placeholder="Translation will appear here..." readonly></textarea>
-        <div class="pane-footer">
-          <span id="detected-lang" hidden></span>
+    <div class="desk">
+      <section class="side source" id="source-side" aria-label="Source text">
+        <div class="side-head">
+          <span class="side-label">Source</span>
+          <span class="file-chip" id="file-chip" hidden>
+            <span id="file-name"></span>
+            <button id="file-remove" aria-label="Remove file label">&times;</button>
+          </span>
           <span class="spacer"></span>
-          <button id="copy-btn" class="secondary" disabled>Copy</button>
-          <button id="download-btn" class="secondary" disabled>Download .txt</button>
+          <button class="link" id="upload-btn">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4M7 7l3-3 3 3M4 13v2a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-2"/></svg>
+            Upload file
+          </button>
+          <input type="file" id="file-input" accept=".txt,.md,.docx,.pdf" hidden />
+          <span class="count" id="char-count">0 characters</span>
+        </div>
+        <textarea id="input-text" spellcheck="false"
+                  placeholder="Paste an article here, or drop a file on this side."></textarea>
+        <div class="drop-overlay" id="drop-overlay" hidden>
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 13V4M7 7l3-3 3 3M4 13v2a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-2"/></svg>
+          <span>Drop to load: .txt, .md, .docx, .pdf (max 10 MB)</span>
         </div>
       </section>
+
+      <section class="side output" aria-label="Result">
+        <div class="side-head">
+          <span class="side-label" id="output-label">Translation</span>
+          <span class="detected" id="detected-lang" hidden></span>
+          <span class="spacer"></span>
+          <span class="progress-text" id="progress-text" hidden></span>
+        </div>
+        <div class="progress-rule"><div id="progress-fill"></div></div>
+        <textarea id="output-text" readonly
+                  placeholder="The translation appears here as each part is ready."></textarea>
+        <div class="side-foot">
+          <span class="meta" id="output-meta"></span>
+          <span class="spacer"></span>
+          <button id="copy-btn" class="action" disabled title="Copy result (Alt+C)">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><rect x="7" y="7" width="9" height="9" rx="1.5"/><path d="M5 13H4.5A1.5 1.5 0 0 1 3 11.5v-7A1.5 1.5 0 0 1 4.5 3h7A1.5 1.5 0 0 1 13 4.5V5"/></svg>
+            <span>Copy</span>
+          </button>
+          <button id="download-btn" class="action" disabled>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v9M7 10l3 3 3-3M4 15v1a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-1"/></svg>
+            <span>Download</span>
+          </button>
+        </div>
+      </section>
+    </div>
+
+    <div class="actions">
+      <button id="run-btn" class="primary">
+        <span class="spinner" id="run-spinner" hidden></span>
+        <span id="run-label">Translate</span>
+        <kbd>Ctrl+Enter</kbd>
+      </button>
+      <button id="clear-btn" class="link">Clear</button>
+      <span class="spacer"></span>
+      <span id="status" class="status" hidden><span class="dot" id="status-dot"></span><span id="status-text"></span></span>
     </div>
   </main>
 
   <footer>
-    <p>Powered by the DeepL API free plan (1,000,000 characters/month). Your key stays local in <code>.env</code> and is never sent anywhere except api-free.deepl.com.</p>
+    <p>Runs on the DeepL API free plan (1,000,000 characters per month). Your key stays on the server and is only sent to api-free.deepl.com.</p>
   </footer>
 
   <div id="login-overlay" class="login-overlay" hidden>
     <form class="login-card" id="login-form">
+      <svg class="brand-mark login-mark" viewBox="0 0 20 20" aria-hidden="true">
+        <path d="M3 7h10M10 4l3 3-3 3M17 13H7M10 10l-3 3 3 3" />
+      </svg>
       <h2>Password required</h2>
       <p class="login-hint">This translator is protected. Enter the password to continue.</p>
       <input type="password" id="login-password" placeholder="Password" autocomplete="current-password" />
       <div id="login-error" class="login-error" hidden>Wrong password.</div>
-      <button type="submit" id="login-btn">Unlock</button>
+      <button type="submit" id="login-btn" class="primary">Unlock</button>
     </form>
   </div>
 

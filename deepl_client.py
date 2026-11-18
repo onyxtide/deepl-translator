@@ -11,6 +11,8 @@ API_KEY = os.environ.get("DEEPL_API_KEY", "").strip()
 BASE_URL = "https://api-free.deepl.com"
 
 MAX_CHUNK_CHARS = 20_000
+# The Write API limits the whole request body to 10 KiB; stay well under it.
+WRITE_MAX_CHUNK_CHARS = 8_000
 MAX_RETRIES = 5
 RETRY_STATUSES = {429, 500, 503, 529}
 
@@ -67,29 +69,30 @@ def _request(method, path, **kwargs):
 
 
 def languages():
-    sources = _request("GET", "/v2/languages", params={"type": "source"})
-    targets = _request("GET", "/v2/languages", params={"type": "target"})
-    return sources, targets
+    """Language lists with per-language feature flags (v3, BCP 47 codes)."""
+    translate = _request("GET", "/v3/languages", params={"resource": "translate_text"})
+    write = _request("GET", "/v3/languages", params={"resource": "write"})
+    return translate, write
 
 
 def usage():
     return _request("GET", "/v2/usage")
 
 
-def _chunk(text):
+def _chunk(text, max_chars=MAX_CHUNK_CHARS):
     paragraphs = [p.strip() for p in re.split(r"\n+", text) if p.strip()]
     chunks = []
     current = []
     size = 0
     for para in paragraphs:
-        if len(para) > MAX_CHUNK_CHARS:
+        if len(para) > max_chars:
             if current:
                 chunks.append("\n".join(current))
                 current, size = [], 0
-            for i in range(0, len(para), MAX_CHUNK_CHARS):
-                chunks.append(para[i : i + MAX_CHUNK_CHARS])
+            for i in range(0, len(para), max_chars):
+                chunks.append(para[i : i + max_chars])
             continue
-        if current and size + len(para) + 1 > MAX_CHUNK_CHARS:
+        if current and size + len(para) + 1 > max_chars:
             chunks.append("\n".join(current))
             current, size = [], 0
         current.append(para)
@@ -99,21 +102,121 @@ def _chunk(text):
     return chunks
 
 
-def translate(text, target_lang, source_lang=None):
-    results = []
+def _translate_data(chunk, target_lang, source_lang, formality, model_type, context):
+    data = {
+        "text": [chunk],
+        "target_lang": target_lang,
+        "split_sentences": "nonewlines",
+        "preserve_formatting": True,
+        "show_billed_characters": True,
+    }
+    if source_lang:
+        data["source_lang"] = source_lang
+    if formality and formality != "default":
+        data["formality"] = formality
+    if model_type:
+        data["model_type"] = model_type
+    if context:
+        data["context"] = context
+    return data
+
+
+def translate_stream(
+    text,
+    target_lang,
+    source_lang=None,
+    formality="default",
+    model_type="quality_optimized",
+    context=None,
+):
+    """Yield one event per translated chunk, then a final summary event."""
+    chunks = _chunk(text)
+    total = len(chunks)
     detected = None
-    for chunk in _chunk(text):
-        data = {
-            "text": [chunk],
-            "target_lang": target_lang,
-            "split_sentences": "nonewlines",
-            "preserve_formatting": "1",
-        }
-        if source_lang:
-            data["source_lang"] = source_lang
-        resp = _request("POST", "/v2/translate", data=data)
-        for t in resp.get("translations", []):
-            results.append(t.get("text", ""))
-            if detected is None:
-                detected = t.get("detected_source_language")
-    return "\n".join(results), detected
+    billed = 0
+    model_used = None
+    for i, chunk in enumerate(chunks):
+        data = _translate_data(
+            chunk, target_lang, source_lang, formality, model_type, context
+        )
+        resp = _request("POST", "/v2/translate", json=data)
+        t = (resp.get("translations") or [{}])[0]
+        if detected is None:
+            detected = t.get("detected_source_language")
+        billed += t.get("billed_characters") or 0
+        model_used = t.get("model_type_used") or model_used
+        yield {"event": "chunk", "index": i, "total": total, "text": t.get("text", "")}
+    yield {
+        "event": "done",
+        "detected_source_language": detected,
+        "billed_characters": billed,
+        "model_type_used": model_used,
+    }
+
+
+def translate(
+    text,
+    target_lang,
+    source_lang=None,
+    formality="default",
+    model_type="quality_optimized",
+    context=None,
+):
+    pieces = []
+    summary = {}
+    for ev in translate_stream(
+        text, target_lang, source_lang, formality, model_type, context
+    ):
+        if ev["event"] == "chunk":
+            pieces.append(ev["text"])
+        else:
+            summary = ev
+    return "\n".join(pieces), summary
+
+
+def write_stream(text, mode="rephrase", target_lang=None, writing_style=None, tone=None):
+    """Yield one event per improved chunk, then a final summary event.
+
+    mode is "rephrase" (broad improvement, optional style or tone) or
+    "correct" (minimal spelling/grammar fixes). Without an explicit
+    target_lang, style/tone use the prefer_ fallback variants because the
+    detected language may not support them.
+    """
+    endpoint = "/v2/write/rephrase" if mode == "rephrase" else "/v2/write/correct"
+    chunks = _chunk(text, WRITE_MAX_CHUNK_CHARS)
+    total = len(chunks)
+    detected = None
+    target_language = None
+    for i, chunk in enumerate(chunks):
+        data = {"text": [chunk]}
+        if target_lang:
+            data["target_lang"] = target_lang
+        if mode == "rephrase":
+            if writing_style and writing_style != "default":
+                data["writing_style"] = (
+                    writing_style if target_lang else f"prefer_{writing_style}"
+                )
+            elif tone and tone != "default":
+                data["tone"] = tone if target_lang else f"prefer_{tone}"
+        resp = _request("POST", endpoint, json=data)
+        imp = (resp.get("improvements") or [{}])[0]
+        if detected is None:
+            detected = imp.get("detected_source_language")
+        target_language = imp.get("target_language") or target_language
+        yield {"event": "chunk", "index": i, "total": total, "text": imp.get("text", "")}
+    yield {
+        "event": "done",
+        "detected_source_language": detected,
+        "target_language": target_language,
+    }
+
+
+def write(text, mode="rephrase", target_lang=None, writing_style=None, tone=None):
+    pieces = []
+    summary = {}
+    for ev in write_stream(text, mode, target_lang, writing_style, tone):
+        if ev["event"] == "chunk":
+            pieces.append(ev["text"])
+        else:
+            summary = ev
+    return "\n".join(pieces), summary

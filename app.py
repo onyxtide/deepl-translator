@@ -1,10 +1,12 @@
+import json
 import os
 import pathlib
 import secrets
 import time
+from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -19,13 +21,19 @@ APP_PASSWORD = os.environ.get("APP_PASSWORD", "").strip()
 PUBLIC_API_PATHS = {"/api/health", "/api/login"}
 _sessions = set()
 
-_languages_cache = {"source": None, "target": None}
+_languages_cache = {"translate": None, "write": None}
 
 
 class TranslateRequest(BaseModel):
     text: str
-    target_lang: str
+    target_lang: str | None = None
     source_lang: str | None = None
+    mode: Literal["translate", "improve", "correct"] = "translate"
+    formality: Literal["default", "more", "less", "prefer_more", "prefer_less"] = "default"
+    model_type: Literal["quality_optimized", "latency_optimized"] = "quality_optimized"
+    context: str | None = None
+    writing_style: Literal["default", "simple", "business", "academic", "casual"] | None = None
+    tone: Literal["default", "enthusiastic", "friendly", "confident", "diplomatic"] | None = None
 
 
 class LoginRequest(BaseModel):
@@ -87,13 +95,16 @@ def login(req: LoginRequest):
 @app.get("/api/languages")
 def get_languages():
     try:
-        if _languages_cache["source"] is None:
-            sources, targets = deepl_client.languages()
-            _languages_cache["source"] = sources
-            _languages_cache["target"] = targets
+        if _languages_cache["translate"] is None:
+            translate, write = deepl_client.languages()
+            _languages_cache["translate"] = translate
+            _languages_cache["write"] = write
     except deepl_client.DeepLError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
-    return {"source": _languages_cache["source"], "target": _languages_cache["target"]}
+    return {
+        "translate": _languages_cache["translate"],
+        "write": _languages_cache["write"],
+    }
 
 
 @app.get("/api/usage")
@@ -104,19 +115,79 @@ def get_usage():
         raise HTTPException(status_code=502, detail=str(exc))
 
 
-@app.post("/api/translate")
-def translate(req: TranslateRequest):
+def _validate_run(req: TranslateRequest):
     if not req.text.strip():
         raise HTTPException(status_code=400, detail="No text provided.")
     if len(req.text) > 500_000:
         raise HTTPException(status_code=400, detail="Text is too long (max 500,000 characters).")
-    try:
-        text, detected = deepl_client.translate(
-            req.text, req.target_lang, req.source_lang or None
+    if req.context and len(req.context) > 5_000:
+        raise HTTPException(status_code=400, detail="Context is too long (max 5,000 characters).")
+    if req.mode == "translate":
+        if not req.target_lang:
+            raise HTTPException(status_code=400, detail="Pick a target language.")
+    else:
+        if req.writing_style and req.tone and req.writing_style != "default" and req.tone != "default":
+            raise HTTPException(status_code=400, detail="Pick a writing style or a tone, not both.")
+        if req.mode == "correct" and (
+            (req.writing_style and req.writing_style != "default")
+            or (req.tone and req.tone != "default")
+        ):
+            raise HTTPException(status_code=400, detail="Corrections-only mode does not take style or tone.")
+
+
+def _run_events(req: TranslateRequest):
+    if req.mode == "translate":
+        yield from deepl_client.translate_stream(
+            req.text,
+            req.target_lang,
+            req.source_lang or None,
+            req.formality,
+            req.model_type,
+            (req.context or "").strip() or None,
         )
+    else:
+        yield from deepl_client.write_stream(
+            req.text,
+            "rephrase" if req.mode == "improve" else "correct",
+            req.target_lang or None,
+            req.writing_style,
+            req.tone,
+        )
+
+
+@app.post("/api/translate")
+def translate(req: TranslateRequest):
+    _validate_run(req)
+    pieces = []
+    summary = {}
+    try:
+        for ev in _run_events(req):
+            if ev["event"] == "chunk":
+                pieces.append(ev["text"])
+            else:
+                summary = ev
     except deepl_client.DeepLError as exc:
         raise HTTPException(status_code=502, detail=str(exc))
-    return {"text": text, "detected_source_language": detected}
+    summary.pop("event", None)
+    return {"text": "\n".join(pieces), **summary}
+
+
+@app.post("/api/translate/stream")
+def translate_stream(req: TranslateRequest):
+    _validate_run(req)
+
+    def events():
+        try:
+            for ev in _run_events(req):
+                yield f"data: {json.dumps(ev, ensure_ascii=False)}\n\n"
+        except deepl_client.DeepLError as exc:
+            yield f"data: {json.dumps({'event': 'error', 'detail': str(exc)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.post("/api/upload")
